@@ -5,10 +5,11 @@ load_dotenv()
 
 # Hugging Face Model Configuration
 # Available models:
-# - "tiiuae/falcon-rw-1b" (default - fast, low memory)
-# - "TinyLlama/TinyLlama-1.1B-Chat-v1.0" (alternative - fast, low memory)
+# - "google/flan-t5-base" (lightweight, fast, recommended) ⭐ 
+# - "tiiuae/falcon-rw-1b" (1B params, requires more memory)
+# - "TinyLlama/TinyLlama-1.1B-Chat-v1.0" (alternative)
 # - "mistralai/Mistral-7B-Instruct-v0.2" (better quality, requires more memory)
-HF_MODEL_NAME = os.getenv("HF_MODEL_NAME", "tiiuae/falcon-rw-1b")
+HF_MODEL_NAME = os.getenv("HF_MODEL_NAME", "google/flan-t5-base")
 USE_QUANTIZATION = os.getenv("USE_QUANTIZATION", "False").lower() == "true"
 
 # Application Settings

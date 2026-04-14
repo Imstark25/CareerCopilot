@@ -1,6 +1,6 @@
 """Hugging Face Transformers-based agent for resume analysis using open-source LLMs."""
 
-from transformers import AutoTokenizer, AutoModelForCausalLM
+from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModelForSeq2SeqLM
 import torch
 from typing import Optional
 import logging
@@ -14,73 +14,50 @@ class HFResumeAgent:
     """Hugging Face-based agent for resume analysis using open-source LLMs."""
 
     # Model options (choose based on your hardware)
+    # Lightweight model (220M) - fastest, minimal memory ⭐
+    LIGHTWEIGHT_MODEL = "google/flan-t5-base"
     # Smaller models (1-3B) - faster, less memory
     SMALL_MODEL = "tiiuae/falcon-rw-1b"
     # Alternative small model
     SMALL_ALT_MODEL = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
     # Medium model (7B) - better quality, more memory needed
     MEDIUM_MODEL = "mistralai/Mistral-7B-Instruct-v0.2"
-    # Lightweight alternative using quantization
-    QUANTIZED_MODEL = "TheBloke/Mistral-7B-Instruct-v0.2-GGUF"
 
     def __init__(self, model_name: str = None, use_quantization: bool = False):
         """
         Initialize the HF Resume Agent.
 
         Args:
-            model_name: Model to use. Defaults to TinyLlama for lower memory.
+            model_name: Model to use. Defaults to FLAN-T5 Base for lightweight performance.
             use_quantization: Use 8-bit quantization for lower memory usage.
         """
         if model_name is None:
-            # Use TinyLlama by default for better compatibility and lower memory
-            model_name = self.SMALL_MODEL
+            # Use FLAN-T5 Base by default - lightweight and fast
+            model_name = self.LIGHTWEIGHT_MODEL
 
         self.model_name = model_name
         self.use_quantization = use_quantization
         self.resume_context = None
         self.conversation_history = []
+        self.is_seq2seq = "t5" in model_name.lower()  # Detect seq2seq models
 
         logger.info(f"Loading model: {model_name}")
+        logger.info(f"Model type: {'Seq2Seq (T5)' if self.is_seq2seq else 'Causal LM'}")
         
         try:
             # Determine device and dtype
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
             logger.info(f"Using device: {self.device}")
 
-            # For Mistral model with quantization
-            if use_quantization and "Mistral" in model_name and "GGUF" not in model_name:
-                try:
-                    from transformers import BitsAndBytesConfig
-                    
-                    quantization_config = BitsAndBytesConfig(
-                        load_in_8bit=True,
-                        device_map="auto",
-                    )
-                    
-                    self.tokenizer = AutoTokenizer.from_pretrained(
-                        model_name,
-                        trust_remote_code=True,
-                    )
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        model_name,
-                        quantization_config=quantization_config,
-                        trust_remote_code=True,
-                    )
-                    # Pipeline removed to avoid ONNX export errors
-                except ImportError:
-                    logger.warning("bitsandbytes not available, loading without quantization")
-                    self._load_standard_pipeline(model_name)
-            else:
-                self._load_standard_pipeline(model_name)
-
+            self._load_model(model_name)
             logger.info("Model loaded successfully!")
 
         except Exception as e:
             logger.error(f"Error loading model: {str(e)}")
             raise
 
-    def _load_standard_pipeline(self, model_name: str):
-        """Load model using standard transformers pipeline."""
+    def _load_model(self, model_name: str):
+        """Load the appropriate model type (seq2seq or causal)."""
         self.tokenizer = AutoTokenizer.from_pretrained(
             model_name,
             trust_remote_code=True,
@@ -89,19 +66,30 @@ class HFResumeAgent:
         
         # Set pad token if not set
         if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token
+            if self.is_seq2seq:
+                self.tokenizer.pad_token = self.tokenizer.eos_token
+            else:
+                self.tokenizer.pad_token = self.tokenizer.eos_token
 
         # Load model with appropriate dtype
         torch_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
         
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            trust_remote_code=True,
-            torch_dtype=torch_dtype,
-            device_map="auto" if self.device == "cuda" else None,
-        ).to(self.device)
-
-        # Pipeline removed to avoid ONNX export errors
+        if self.is_seq2seq:
+            # Load seq2seq model (like FLAN-T5)
+            self.model = AutoModelForSeq2SeqLM.from_pretrained(
+                model_name,
+                trust_remote_code=True,
+                torch_dtype=torch_dtype,
+                device_map="auto" if self.device == "cuda" else None,
+            ).to(self.device)
+        else:
+            # Load causal language model (like Falcon, LLaMA, etc)
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                trust_remote_code=True,
+                torch_dtype=torch_dtype,
+                device_map="auto" if self.device == "cuda" else None,
+            ).to(self.device)
 
     def set_resume_context(self, resume_text: str) -> None:
         """Set the resume text as context for analysis."""
@@ -112,32 +100,44 @@ class HFResumeAgent:
     def _generate_response(
         self,
         prompt: str,
-        max_length: int = 1024,
+        max_length: int = 512,
         temperature: float = 0.7,
         top_p: float = 0.9,
     ) -> str:
         """Generate response from the model."""
         try:
             # Tokenize input
-            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
+            inputs = self.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=512).to(self.device)
             
             # Generate response
             with torch.no_grad():
-                outputs = self.model.generate(
-                    **inputs,
-                    max_length=max_length,
-                    temperature=temperature,
-                    top_p=top_p,
-                    do_sample=True,
-                    eos_token_id=self.tokenizer.eos_token_id,
-                    pad_token_id=self.tokenizer.pad_token_id,
-                )
+                if self.is_seq2seq:
+                    # Seq2seq models (T5) - generate from scratch
+                    outputs = self.model.generate(
+                        inputs["input_ids"],
+                        max_length=max_length,
+                        temperature=temperature,
+                        top_p=top_p,
+                        do_sample=True,
+                        num_beams=1,
+                    )
+                else:
+                    # Causal models (Falcon, LLaMA) - continue from prompt
+                    outputs = self.model.generate(
+                        **inputs,
+                        max_length=max_length,
+                        temperature=temperature,
+                        top_p=top_p,
+                        do_sample=True,
+                        eos_token_id=self.tokenizer.eos_token_id,
+                        pad_token_id=self.tokenizer.pad_token_id,
+                    )
             
             # Decode response
             response = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
             
-            # Remove the prompt from the response
-            if prompt in response:
+            # For causal models, remove the prompt from the response
+            if not self.is_seq2seq and prompt in response:
                 response = response[len(prompt):].strip()
             
             return response
