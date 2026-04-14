@@ -24,10 +24,19 @@ def initialize_session_state():
 def load_agent():
     """Load the HF agent with status indicator."""
     if not st.session_state.agent_loaded:
-        with st.spinner("🤖 Loading AI model (this may take a few moments)..."):
-            st.session_state.agent = HFResumeAgent()
-            st.session_state.agent_loaded = True
-        st.success("✅ AI model loaded successfully!")
+        # Check for the secret before trying to load
+        if "HUGGINGFACE_API_TOKEN" not in st.secrets:
+            st.error("🚨 Hugging Face API token not found! Please add it to your Streamlit secrets.")
+            st.stop()
+            
+        with st.spinner("🤖 Initializing AI agent..."):
+            try:
+                st.session_state.agent = HFResumeAgent(api_token=st.secrets["HUGGINGFACE_API_TOKEN"])
+                st.session_state.agent_loaded = True
+                st.success("✅ AI agent initialized successfully!")
+            except Exception as e:
+                st.error(f"🔥 Failed to initialize AI agent: {e}")
+                st.stop()
 
 
 def main():
